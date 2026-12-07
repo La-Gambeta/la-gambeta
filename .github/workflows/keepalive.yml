@@ -1,20 +1,33 @@
-name: keep-alive
-
+name: Mantener Supabase Activo
 on:
   schedule:
-    - cron: "0 12 */2 * *"   # cada 3 días a las 12:00 UTC
-  workflow_dispatch:          # permite ejecutarlo a mano para probar
-
+    # Se ejecuta todos los días a las 05:00 AM y 17:00 PM UTC
+    - cron: '0 5,17 * * *'
+  workflow_dispatch: # Permite probarlo manualmente
 jobs:
-  ping:
+  ping_supabase:
     runs-on: ubuntu-latest
     steps:
-      - name: Consultar Supabase
+      - name: Hacer consulta a Supabase
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          URL: ${{ secrets.SUPABASE_URL }}
+          KEY: ${{ secrets.SUPABASE_ANON_KEY }}
         run: |
-          curl --fail --silent --show-error \
-            "$SUPABASE_URL/rest/v1/alumno?select=id&limit=1" \
-            -H "apikey: $SUPABASE_ANON_KEY" \
-            -H "Authorization: Bearer $SUPABASE_ANON_KEY"
+          # Limpiamos la URL por si termina en '/'
+          CLEAN_URL="${URL%/}"
+          echo "URL limpia: ${CLEAN_URL}"
+
+          # Hacemos una consulta liviana a la tabla 'alumnos'
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X GET "${CLEAN_URL}/rest/v1/alumnos?select=id&limit=1" \
+            -H "apikey: ${KEY}" \
+            -H "Authorization: Bearer ${KEY}")
+
+          echo "Supabase respondió con el código HTTP: $STATUS"
+
+          if [ "$STATUS" -ge 200 ] && [ "$STATUS" -lt 400 ]; then
+            echo "Conexión exitosa. La base de datos sigue activa."
+          else
+            echo "Error: La API devolvió el código $STATUS."
+            echo "Revisa que SUPABASE_URL y SUPABASE_ANON_KEY estén bien cargados en los Secrets de GitHub."
+            exit 1
+          fi
