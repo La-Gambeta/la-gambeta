@@ -3,6 +3,7 @@ import { requireSession } from '../core/auth.js';
 import { montarLayout } from '../core/layout.js';
 import { hoyUY, esc, esMoroso } from '../core/util.js';
 
+const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const fmt = (f) => f.split('-').reverse().join('/');
 const pesos = (n) => '$ ' + Number(n).toLocaleString('es-UY');
 const mesTxt = (ym) => new Date(ym + '-01T12:00:00').toLocaleDateString('es-UY', { month: 'long', year: 'numeric' });
@@ -24,8 +25,10 @@ async function iniciar(session) {
     <div class="cabecera"><h1>Generar cuotas</h1></div>
     <p id="aviso" class="error" role="alert" hidden></p>
     <form id="form" class="form-simple">
-      <label>Monto base de la cuota ($)<input id="monto" type="number" min="1" step="1"></label>
-      <p class="ayuda" id="ayuda-monto"></p>
+      <label>Monto de la cuota de 2 días ($)<input id="monto2" type="number" min="1" step="1"></label>
+      <p class="ayuda" id="ayuda-monto2"></p>
+      <label>Monto de la cuota de 3 días ($)<input id="monto3" type="number" min="1" step="1"></label>
+      <p class="ayuda" id="ayuda-monto3"></p>
       <label>Fecha de vencimiento (opcional)<input id="venc" type="date"></label>
       <p class="ayuda" id="ayuda"></p>
       <p id="msg-gen" role="status"></p>
@@ -35,6 +38,7 @@ async function iniciar(session) {
     <h2 class="mt">Cuotas del período</h2>
     <div class="filtros">
       <label>Mes de vencimiento<input type="month" id="mes" style="width:auto"></label>
+      <input type="search" id="buscar" placeholder="Buscar alumno" aria-label="Buscar alumno">
       <button class="btn-peligro" id="eliminar" disabled>Eliminar seleccionadas</button>
       <span id="resumen" class="ayuda"></span>
     </div>
@@ -64,14 +68,16 @@ async function iniciar(session) {
     $('mes').value = vd.slice(0, 7);
   }
 
-  // Monto por defecto (Configuración): se usa si se deja vacío el monto
-  const { data: cfg, error: ecfg } = await supabase.from('configuracion').select('monto_cuota_defecto').eq('id', 1).single();
+  // Montos por defecto (Configuración): se usan si se deja vacío el monto de ese tipo
+  const { data: cfg, error: ecfg } = await supabase.from('configuracion').select('monto_cuota_2dias,monto_cuota_3dias').eq('id', 1).single();
   if (ecfg) console.error(ecfg);
-  const montoDefecto = cfg?.monto_cuota_defecto ?? null;
-  $('ayuda-monto').textContent = montoDefecto
-    ? `Si lo dejás vacío se usa ${pesos(montoDefecto)} (monto por defecto de Configuración).`
-    : 'No hay monto por defecto configurado: ingresalo acá o definilo en Configuración.';
-  if (montoDefecto) $('monto').placeholder = String(montoDefecto);
+  const defecto2 = cfg?.monto_cuota_2dias ?? null, defecto3 = cfg?.monto_cuota_3dias ?? null;
+  [['2', defecto2], ['3', defecto3]].forEach(([n, d]) => {
+    $('ayuda-monto' + n).textContent = d
+      ? `Si lo dejás vacío se usa ${pesos(d)} (monto por defecto de ${n} días en Configuración).`
+      : `No hay monto por defecto de ${n} días: ingresalo acá o definilo en Configuración.`;
+    if (d) $('monto' + n).placeholder = String(d);
+  });
 
   // ---------- Listado del período ----------
   async function cargarPeriodo() {
@@ -88,24 +94,28 @@ async function iniciar(session) {
     render();
   }
 
+  // Lo que se ve según la búsqueda por nombre
+  const visibles = () => { const q = norm($('buscar').value); return q ? cuotas.filter((c) => norm(c.alumno.nombre).includes(q)) : cuotas; };
+
   function render() {
     const hoy = hoyUY(), impagas = cuotas.filter((c) => !c.pagada).length;
     $('resumen').textContent = cuotas.length
       ? `${plural(cuotas.length, 'cuota', 'cuotas')}: ${plural(cuotas.length - impagas, 'pagada', 'pagadas')} y ${plural(impagas, 'impaga', 'impagas')}.`
       : '';
-    tbody.innerHTML = cuotas.length ? cuotas.map((c) => {
+    const lista = visibles();
+    tbody.innerHTML = lista.length ? lista.map((c) => {
       const badge = c.pagada ? '<span class="b-ok">Pagada</span>'
         : esMoroso(c, hoy) ? '<span class="b-venc">Morosa</span>' : '<span class="b-pronto">Pendiente</span>';
       return `<tr><td><input type="checkbox" data-id="${c.id}"${c.pagada ? ' disabled' : ''} aria-label="Seleccionar cuota de ${esc(c.alumno.nombre)}"></td>
         <td>${esc(c.alumno.nombre)}</td><td>${fmt(c.fecha_vencimiento)}</td><td>${pesos(c.monto)}</td>
         <td>${pesos(c.monto_total_descuento)}${c.monto_total_descuento < c.monto ? '<small>Con descuento</small>' : ''}</td><td>${badge}</td></tr>`;
-    }).join('') : '<tr><td colspan="6" class="vacio">No hay cuotas con vencimiento en este mes.</td></tr>';
+    }).join('') : `<tr><td colspan="6" class="vacio">${cuotas.length ? 'Ningún alumno coincide con la búsqueda.' : 'No hay cuotas con vencimiento en este mes.'}</td></tr>`;
     barra();
   }
 
   // Estado de "seleccionar todo" y del botón eliminar (sin redibujar la tabla)
   function barra() {
-    const impagas = cuotas.filter((c) => !c.pagada).length;
+    const impagas = visibles().filter((c) => !c.pagada).length;
     todas.disabled = impagas === 0;
     todas.checked = impagas > 0 && sel.size === impagas;
     todas.indeterminate = sel.size > 0 && sel.size < impagas;
@@ -139,16 +149,20 @@ async function iniciar(session) {
   });
 
   $('mes').addEventListener('change', () => { decir($('msg-lista'), ''); cargarPeriodo(); });
+  // Al buscar se limpia la selección: así nunca se elimina una cuota que quedó oculta por el filtro
+  $('buscar').addEventListener('input', () => { sel.clear(); render(); });
 
   // ---------- Generar ----------
   $('form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const msg = $('msg-gen'), btn = $('generar');
     decir(msg, '');
-    const montoTxt = $('monto').value.trim();
-    if (!montoTxt && !montoDefecto) return decir(msg, 'Ingresá un monto o definí un monto por defecto en Configuración.', false);
-    const monto = montoTxt ? Number(montoTxt) : montoDefecto;
-    if (!Number.isInteger(monto) || monto < 1) return decir(msg, 'Ingresá un monto entero mayor a 0.', false);
+    // Monto manual por tipo; vacío = el de Configuración
+    const manual = (id) => $(id).value.trim() === '' ? null : Number($(id).value);
+    const man2 = manual('monto2'), man3 = manual('monto3');
+    const malo = (v) => v !== null && (!Number.isInteger(v) || v < 1);
+    if (malo(man2) || malo(man3)) return decir(msg, 'Los montos deben ser enteros mayores a 0 (o quedar vacíos).', false);
+    const monto2 = man2 ?? defecto2, monto3 = man3 ?? defecto3;
     const venc = $('venc').value || vencDefecto;
     if (!venc) return decir(msg, 'Elegí una fecha de vencimiento.', false);
 
@@ -156,7 +170,7 @@ async function iniciar(session) {
     const ym = venc.slice(0, 7), [ini, sig] = rangoMes(ym);
     const [ex, act] = await Promise.all([
       supabase.from('cuota').select('alumno_id,fecha_vencimiento').gte('fecha_vencimiento', ini).lt('fecha_vencimiento', sig),
-      supabase.from('alumno').select('id').eq('estado', true),
+      supabase.from('alumno').select('id,categoria(cantidad_dias)').eq('estado', true),
     ]);
     if (ex.error || act.error) {
       console.error(ex.error || act.error); btn.disabled = false;
@@ -168,21 +182,27 @@ async function iniciar(session) {
     const conOtroDia = new Set(ex.data.filter((c) => c.fecha_vencimiento !== venc).map((c) => c.alumno_id));
     const faltan = act.data.filter((a) => !conExacta.has(a.id));
     const duplicarian = faltan.filter((a) => conOtroDia.has(a.id)).length;
+    const f2 = faltan.filter((a) => a.categoria?.cantidad_dias === 2).length, f3 = faltan.length - f2;
 
     if (!faltan.length) {
       btn.disabled = false;
       return decir(msg, `Todos los alumnos activos ya tienen cuota con vencimiento el ${fmt(venc)}. No se generó nada.`, false);
     }
+    if (f2 && !monto2) { btn.disabled = false; return decir(msg, 'Falta el monto de la cuota de 2 días: ingresalo acá o definilo en Configuración.', false); }
+    if (f3 && !monto3) { btn.disabled = false; return decir(msg, 'Falta el monto de la cuota de 3 días: ingresalo acá o definilo en Configuración.', false); }
+    const detalle = [f2 && `${plural(f2, 'cuota', 'cuotas')} de 2 días de ${pesos(monto2)}`, f3 && `${plural(f3, 'cuota', 'cuotas')} de 3 días de ${pesos(monto3)}`].filter(Boolean).join(' y ');
+
     if (ex.data.length) {
-      let t = `Ya hay ${plural(ex.data.length, 'cuota', 'cuotas')} con vencimiento en ${mesTxt(ym)}.\n\nSe crearán ${plural(faltan.length, 'cuota', 'cuotas')} de ${pesos(monto)} con vencimiento el ${fmt(venc)}, solo para los alumnos activos que no la tienen.`;
+      let t = `Ya hay ${plural(ex.data.length, 'cuota', 'cuotas')} con vencimiento en ${mesTxt(ym)}.\n\nSe crearán ${detalle} con vencimiento el ${fmt(venc)}, solo para los alumnos activos que no la tienen.`;
       if (duplicarian) t += `\n\nOjo: ${plural(duplicarian, 'alumno ya tiene', 'alumnos ya tienen')} una cuota de ese mes con otro vencimiento y quedaría${duplicarian === 1 ? '' : 'n'} con dos.`;
       if (!confirm(t + '\n\n¿Continuar?')) { btn.disabled = false; return; }
     }
 
-    const { data, error } = await supabase.rpc('generar_cuotas', { p_monto: monto, p_fecha_vencimiento: venc });
+    // Solo se mandan los montos escritos a mano; lo vacío lo resuelve la BD con Configuración
+    const { data, error } = await supabase.rpc('generar_cuotas', { p_monto_2dias: man2, p_monto_3dias: man3, p_fecha_vencimiento: venc });
     btn.disabled = false;
     if (error) { console.error(error); return decir(msg, 'No se pudieron generar las cuotas. No se creó ninguna; revisá los datos e intentá de nuevo.', false); }
-    decir(msg, `Se generaron ${plural(data, 'cuota', 'cuotas')} de ${pesos(monto)} con vencimiento el ${fmt(venc)}.`, true);
+    decir(msg, `Se generaron ${plural(data, 'cuota', 'cuotas')} con vencimiento el ${fmt(venc)}.`, true);
     $('mes').value = ym;
     decir($('msg-lista'), '');
     cargarPeriodo();

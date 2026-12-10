@@ -15,6 +15,8 @@ const rangoMes = (ym) => {
   return [`${ym}-01`, sig];
 };
 
+const MESES = Array.from({ length: 12 }, (_, i) => { const n = new Date(2000, i, 1).toLocaleDateString('es-UY', { month: 'long' }); return n[0].toUpperCase() + n.slice(1); });
+
 // tipo -> [etiqueta, clase del badge, dónde se gestiona (null = se edita acá)]
 const TIPOS = {
   cuota: ['Cuota', 'b-ok', 'Cobranzas y pagos'],
@@ -36,7 +38,8 @@ async function iniciar(session) {
     <div class="cabecera"><h1>Ingresos y egresos</h1><button class="btn" id="nuevo">Nuevo movimiento</button></div>
     <p id="aviso" class="error" role="alert" hidden></p>
     <div class="filtros">
-      <label>Mes<input type="month" id="mes" style="width:auto"></label>
+      <label>Año<input type="number" id="anio" min="2000" max="2100" step="1" placeholder="Todos" style="width:7rem"></label>
+      <label>Mes<select id="mes" style="width:auto"><option value="">Todo el año</option>${MESES.map((n, i) => `<option value="${String(i + 1).padStart(2, '0')}">${n}</option>`).join('')}</select></label>
       <input type="search" id="buscar" placeholder="Buscar en la descripción" aria-label="Buscar en la descripción">
     </div>
     <div class="kpis" id="kpis"></div>
@@ -48,21 +51,45 @@ async function iniciar(session) {
   const $ = (id) => main.querySelector('#' + id);
   const aviso = $('aviso'), tbody = $('filas'), dlg = $('dlg'), form = $('form');
   const avisar = (t) => { aviso.textContent = t; aviso.hidden = !t; };
-  let movs = [], filtro = 'todos', editando = null;
-  $('mes').value = hoyUY().slice(0, 7);
+  let movs = [], filtro = 'todos', editando = null, etqPeriodo = 'mes', seq = 0;
+  $('anio').value = hoyUY().slice(0, 4); $('mes').value = hoyUY().slice(5, 7);
+
+  // Período elegido: rango [desde, hasta) o null si son todos los años; null total si el año es inválido
+  function periodo() {
+    const y = $('anio').value.trim(), m = $('mes').value;
+    if (!y) return { rango: null, etq: 'total' };
+    if (!/^\d{4}$/.test(y)) return null;
+    return m ? { rango: rangoMes(`${y}-${m}`), etq: 'mes' } : { rango: [`${y}-01-01`, `${Number(y) + 1}-01-01`], etq: 'año' };
+  }
+
+  // Supabase corta en 1000 filas por consulta: se pide por páginas para que los totales no queden incompletos
+  async function traer(rango) {
+    const PAG = 1000, filas = [];
+    for (let desde = 0; ; desde += PAG) {
+      let q = supabase.from('ingreso_egreso').select('id,descripcion,monto,ingreso,fecha,cuota(id),cumpleanos(id),inscripcion_a_camp(id)');
+      if (rango) q = q.gte('fecha', rango[0]).lt('fecha', rango[1]);
+      const { data, error } = await q.order('fecha', { ascending: false }).order('id', { ascending: false }).range(desde, desde + PAG - 1);
+      if (error) throw error;
+      filas.push(...data);
+      if (data.length < PAG) return filas;
+    }
+  }
 
   async function cargar() {
-    const ym = $('mes').value;
-    if (!ym) return;
-    const [ini, sig] = rangoMes(ym);
-    const { data, error } = await supabase.from('ingreso_egreso')
-      .select('id,descripcion,monto,ingreso,fecha,cuota(id),cumpleanos(id),inscripcion_a_camp(id)')
-      .gte('fecha', ini).lt('fecha', sig)
-      .order('fecha', { ascending: false }).order('id', { ascending: false });
-    if (error) { console.error(error); return avisar('No se pudieron cargar los movimientos. Revisá la conexión e intentá de nuevo.'); }
-    avisar('');
-    movs = data.map((m) => ({ ...m, tipo: tipoDe(m) }));
-    render();
+    const p = periodo();
+    if (!p) return avisar('Ingresá un año de 4 cifras, o dejalo vacío para ver todos los años.');
+    const mi = ++seq;
+    try {
+      const data = await traer(p.rango);
+      if (mi !== seq) return;   // llegó una respuesta vieja: ya se pidió otro período
+      avisar('');
+      etqPeriodo = p.etq;
+      movs = data.map((m) => ({ ...m, tipo: tipoDe(m) }));
+      render();
+    } catch (error) {
+      console.error(error);
+      avisar('No se pudieron cargar los movimientos. Revisá la conexión e intentá de nuevo.');
+    }
   }
 
   function render() {
@@ -72,7 +99,7 @@ async function iniciar(session) {
     const ing = suma(movs, true), egr = suma(movs, false), saldo = ing - egr;
     $('kpis').innerHTML = `<div class="kpi">Ingresos<b>${pesos(ing)}</b></div>
       <div class="kpi">Egresos<b>${pesos(egr)}</b></div>
-      <div class="kpi${saldo < 0 ? ' rojo' : ''}">Saldo del mes<b>${conSigno(saldo)}</b></div>`;
+      <div class="kpi${saldo < 0 ? ' rojo' : ''}">Saldo ${{ mes: 'del mes', 'año': 'del año', total: 'total' }[etqPeriodo]}<b>${conSigno(saldo)}</b></div>`;
     const cont = (t) => t === 'todos' ? movs.length : movs.filter((m) => m.tipo === t).length;
     $('chips').innerHTML = [['todos', 'Todos'], ['cuota', 'Cuotas'], ['cumple', 'Cumpleaños'], ['camp', 'Campamentos'], ['puntual', 'Puntuales'], ['egreso', 'Egresos']]
       .map(([k, t]) => `<button class="chip" data-f="${k}" aria-pressed="${k === filtro}">${t} (${cont(k)})</button>`).join('');
@@ -89,7 +116,7 @@ async function iniciar(session) {
         ? `<small>Se gestiona en ${gestion}</small>`
         : `<button class="btn-sec" data-a="editar" data-id="${m.id}">Editar</button> <button class="btn-peligro" data-a="eliminar" data-id="${m.id}">Eliminar</button>`;
       return `<tr><td>${fmt(m.fecha)}</td><td>${esc(m.descripcion)}</td><td><span class="${clase}">${etq}</span></td><td>${monto}</td><td class="acc">${acc}</td></tr>`;
-    }).join('') : `<tr><td colspan="5" class="vacio">${movs.length ? 'No hay movimientos que coincidan con el filtro.' : 'No hay movimientos en este mes.'}</td></tr>`;
+    }).join('') : `<tr><td colspan="5" class="vacio">${movs.length ? 'No hay movimientos que coincidan con el filtro.' : 'No hay movimientos en este período.'}</td></tr>`;
   }
 
   function abrir(m) {
@@ -123,7 +150,10 @@ async function iniciar(session) {
     btn.disabled = false;
     if (error) { console.error(error); return falla('No se pudo guardar. Revisá los datos e intentá de nuevo.'); }
     dlg.close();
-    $('mes').value = fecha.slice(0, 7);   // se muestra el mes del movimiento guardado
+    // Si el período mostrado no lo incluye, se ajusta al del movimiento guardado
+    const [fy, fm] = fecha.split('-');
+    if ($('anio').value.trim()) $('anio').value = fy;
+    if ($('mes').value) $('mes').value = fm;
     cargar();
   });
 
@@ -142,5 +172,11 @@ async function iniciar(session) {
   $('chips').addEventListener('click', (e) => { const b = e.target.closest('[data-f]'); if (b) { filtro = b.dataset.f; render(); } });
   $('buscar').addEventListener('input', render);
   $('mes').addEventListener('change', cargar);
+  $('anio').addEventListener('change', () => {
+    const sinAnio = !$('anio').value.trim();
+    $('mes').disabled = sinAnio;          // sin año = todos los años: el mes no aplica
+    if (sinAnio) $('mes').value = '';
+    cargar();
+  });
   cargar();
 }

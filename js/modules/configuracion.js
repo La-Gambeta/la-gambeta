@@ -12,9 +12,11 @@ if (session) {
       <label>Días de aviso antes del vencimiento del carnet de salud
         <input id="dias" type="number" min="1" max="365" required></label>
       <p class="ayuda">El inicio avisa los carnets que vencen dentro de ese plazo (por ejemplo 10, 15 o 30).</p>
-      <label>Monto por defecto de la cuota mensual ($)
-        <input id="cuota" type="number" min="1" step="1"></label>
-      <p class="ayuda">Se usa al generar cuotas si no escribís un monto. Dejalo vacío para pedirlo siempre.</p>
+      <label>Monto por defecto de la cuota de 2 días ($)
+        <input id="cuota2" type="number" min="1" step="1"></label>
+      <label>Monto por defecto de la cuota de 3 días ($)
+        <input id="cuota3" type="number" min="1" step="1"></label>
+      <p class="ayuda">Se usan al generar cuotas si no escribís un monto para ese tipo de categoría. Dejalos vacíos para pedirlos siempre.</p>
       <label>Monto por defecto de un cumpleaños ($)
         <input id="cumple" type="number" min="1" step="1"></label>
       <p class="ayuda">Se usa al cargar un cumpleaños si no escribís un monto. Dejalo vacío para pedirlo siempre.</p>
@@ -30,21 +32,21 @@ if (session) {
       <p class="ayuda">Mínimo 8 caracteres. Al cambiarla se cierra la sesión en los demás dispositivos.</p>
       <p id="msg-clave" role="status"></p><button class="btn" id="cambiar">Cambiar contraseña</button>
     </form>`;
-  const dias = main.querySelector('#dias'), cuota = main.querySelector('#cuota'), cumple = main.querySelector('#cumple');
+  const dias = main.querySelector('#dias'), cuota2 = main.querySelector('#cuota2'), cuota3 = main.querySelector('#cuota3'), cumple = main.querySelector('#cumple');
   const msg = main.querySelector('#msg'), btn = main.querySelector('#guardar');
   const decir = (t, ok) => { msg.textContent = t; msg.className = ok ? 'msg-ok' : 'error'; };
 
-  const { data, error } = await supabase.from('configuracion').select('dias_alerta_carnet,monto_cuota_defecto,monto_cumple_defecto').single();
+  const { data, error } = await supabase.from('configuracion').select('dias_alerta_carnet,monto_cuota_2dias,monto_cuota_3dias,monto_cumple_defecto').single();
   if (error) { console.error(error); decir('No se pudo cargar la configuración.', false); }
-  else { dias.value = data.dias_alerta_carnet; cuota.value = data.monto_cuota_defecto ?? ''; cumple.value = data.monto_cumple_defecto ?? ''; }
+  else { dias.value = data.dias_alerta_carnet; cuota2.value = data.monto_cuota_2dias ?? ''; cuota3.value = data.monto_cuota_3dias ?? ''; cumple.value = data.monto_cumple_defecto ?? ''; }
 
   // Vacío = sin monto por defecto (null); si hay valor, entero mayor a 0
   const monto = (el) => el.value.trim() === '' ? null : Number(el.value);
   main.querySelector('#form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const datos = { dias_alerta_carnet: Number(dias.value), monto_cuota_defecto: monto(cuota), monto_cumple_defecto: monto(cumple) };
+    const datos = { dias_alerta_carnet: Number(dias.value), monto_cuota_2dias: monto(cuota2), monto_cuota_3dias: monto(cuota3), monto_cumple_defecto: monto(cumple) };
     const malo = (v) => v !== null && (!Number.isInteger(v) || v < 1);
-    if (malo(datos.monto_cuota_defecto) || malo(datos.monto_cumple_defecto)) return decir('Los montos deben ser enteros mayores a 0 (o quedar vacíos).', false);
+    if (malo(datos.monto_cuota_2dias) || malo(datos.monto_cuota_3dias) || malo(datos.monto_cumple_defecto)) return decir('Los montos deben ser enteros mayores a 0 (o quedar vacíos).', false);
     btn.disabled = true;
     const { error: e2 } = await supabase.from('configuracion').update(datos).eq('id', 1);
     btn.disabled = false;

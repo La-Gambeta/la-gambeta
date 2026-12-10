@@ -5,7 +5,7 @@ import { comprimir, extension } from '../core/imagen.js';
 import { hoyUY, diasEntre, esc } from '../core/util.js';
 
 const BUCKET = 'fichas-medicas';
-const COLS = 'id,nombre,ci,f_nacimiento,tel_tutor,nombre_tutor,ci_tutor,f_venc_carnet,estado,rec_medica,asistencia_med,permite_imagenes,descuento,foto_ficha_med,categoria_id,categoria(descripcion)';
+const COLS = 'id,nombre,ci,f_nacimiento,tel_tutor,nombre_tutor,ci_tutor,f_venc_carnet,estado,rec_medica,asistencia_med,permite_imagenes,descuento,foto_ficha_med,categoria_id,fecha_inscripcion,categoria(descripcion)';
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const fmt = (f) => f.split('-').reverse().join('/');
 const mesAnio = (f) => new Date(f + 'T12:00:00').toLocaleDateString('es-UY', { month: 'short', year: 'numeric' });
@@ -91,6 +91,7 @@ async function iniciar(session) {
       ${campo('f_nacimiento', 'Fecha de nacimiento', a.f_nacimiento, 'type="date" required')}
       <label>Categoría<select name="categoria_id" required><option value="">Elegí una categoría</option>${cats.map((k) => `<option value="${k.id}"${k.id === a.categoria_id ? ' selected' : ''}>${esc(k.descripcion)}</option>`).join('')}</select></label>
       ${campo('f_venc_carnet', 'Vencimiento del carnet de salud', a.f_venc_carnet, 'type="date" required')}
+      ${campo('fecha_inscripcion', 'Fecha de inscripción', a.fecha_inscripcion ?? hoyUY(), 'type="date" required')}
       ${campo('nombre_tutor', 'Nombre del tutor', a.nombre_tutor, 'maxlength="100"')}
       ${campo('ci_tutor', 'Cédula del tutor', a.ci_tutor, 'type="number" min="1" required')}
       ${campo('tel_tutor', 'Teléfono del tutor (contacto de emergencia)', a.tel_tutor, 'type="tel" required maxlength="13"')}
@@ -111,7 +112,7 @@ async function iniciar(session) {
     const fd = new FormData(form), btn = form.querySelector('#guardar'), err = form.querySelector('#dlg-error');
     const txt = (k) => fd.get(k).trim() || null, num = (k) => Number(fd.get(k));
     const datos = { nombre: txt('nombre'), ci: num('ci'), f_nacimiento: fd.get('f_nacimiento'), categoria_id: num('categoria_id'),
-      nombre_tutor: txt('nombre_tutor'), ci_tutor: num('ci_tutor'), tel_tutor: txt('tel_tutor'), f_venc_carnet: fd.get('f_venc_carnet'),
+      nombre_tutor: txt('nombre_tutor'), ci_tutor: num('ci_tutor'), tel_tutor: txt('tel_tutor'), f_venc_carnet: fd.get('f_venc_carnet'), fecha_inscripcion: fd.get('fecha_inscripcion'),
       rec_medica: txt('rec_medica'), asistencia_med: txt('asistencia_med'), permite_imagenes: fd.get('permite_imagenes') !== null, descuento: num('descuento') };
     const falla = (t) => { err.textContent = t; err.hidden = false; btn.disabled = false; };
     btn.disabled = true; err.hidden = true;

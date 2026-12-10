@@ -8,6 +8,7 @@ const pesos = (n) => '$ ' + Number(n).toLocaleString('es-UY');
 const plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
 const wa = (t) => { const d = t.replace(/\D/g, ''); return d.startsWith('598') ? d : '598' + d.replace(/^0/, ''); };
 const estadoCamp = (c, hoy) => c.fechafin < hoy ? 'fin' : c.fechainicio > hoy ? 'prox' : 'curso';
+const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const porNombre = (a, b) => a.nombre.localeCompare(b.nombre, 'es');
 
 const session = await requireSession();
@@ -60,11 +61,14 @@ async function iniciar(session) {
       <div class="tabla-caja"><table class="tabla"><thead><tr><th>Campamento</th><th>Estado</th><th>Precio</th><th>Inscriptos</th><th>Profesores</th><th></th></tr></thead><tbody>${filas}</tbody></table></div>`;
   }
 
+  // Alumnos activos que todavía no están inscriptos en el campamento
+  const libres = (c) => { const ins = new Set(c.inscripcion_a_camp.map((i) => i.alumno_id)); return alumnos.filter((a) => !ins.has(a.id)); };
+
   // ---------- Detalle ----------
   function htmlDetalle(c) {
     const insc = [...c.inscripcion_a_camp].sort((a, b) => porNombre(a.alumno, b.alumno));
     const pag = insc.filter((i) => i.pagado).length, pen = insc.length - pag;
-    const inscritos = new Set(insc.map((i) => i.alumno_id)), asignados = new Set(c.profesor_campamento.map((p) => p.profesor_id));
+    const asignados = new Set(c.profesor_campamento.map((p) => p.profesor_id));
     const opciones = (lista) => '<option value="">Elegí...</option>' + lista.map((x) => `<option value="${x.id}">${esc(x.nombre)}</option>`).join('');
     const filasAl = insc.length ? insc.map((i) => {
       const contacto = i.pagado ? '' : `<small><a href="https://wa.me/${wa(i.alumno.tel_tutor)}" target="_blank" rel="noopener">WhatsApp</a></small>`;
@@ -88,7 +92,8 @@ async function iniciar(session) {
         <div class="kpi">Pagados<b>${pag}</b></div>
         <div class="kpi${pen ? ' rojo' : ''}">Pendiente de cobro<b>${pesos(pen * c.precio)}</b></div></div>
       <h2 class="mt">Alumnos inscriptos</h2>
-      <div class="filtros"><select id="sel-alumno" aria-label="Alumno a inscribir" style="min-width:220px">${opciones(alumnos.filter((a) => !inscritos.has(a.id)))}</select>
+      <div class="filtros"><input type="search" id="buscar-alumno" placeholder="Buscar alumno por nombre" aria-label="Buscar alumno a inscribir" style="width:auto">
+        <select id="sel-alumno" aria-label="Alumno a inscribir" style="min-width:220px">${opciones(libres(c))}</select>
         <button class="btn" data-a="inscribir">Inscribir</button></div>
       <div class="tabla-caja"><table class="tabla"><thead><tr><th>Alumno</th><th>Pago</th><th></th></tr></thead><tbody>${filasAl}</tbody></table></div>
       <h2 class="mt">Profesores a cargo</h2>
@@ -188,6 +193,19 @@ async function iniciar(session) {
       if (error) return falla('No se pudo quitar al profesor.', error);
     }
     cargar();
+  });
+
+  // Buscador del selector de alumnos: filtra las opciones y, si queda una sola, la deja elegida (Enter inscribe)
+  vista.addEventListener('input', (e) => {
+    if (e.target.id !== 'buscar-alumno') return;
+    const c = camps.find((x) => x.id === detalleId); if (!c) return;
+    const q = norm(e.target.value), selAl = vista.querySelector('#sel-alumno');
+    const l = libres(c).filter((a) => !q || norm(a.nombre).includes(q));
+    selAl.innerHTML = `<option value="">${l.length ? 'Elegí...' : 'Sin coincidencias'}</option>` + l.map((a) => `<option value="${a.id}">${esc(a.nombre)}</option>`).join('');
+    if (l.length === 1) selAl.value = String(l[0].id);
+  });
+  vista.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.id === 'buscar-alumno') { e.preventDefault(); vista.querySelector('[data-a=inscribir]')?.click(); }
   });
 
   cargar();
