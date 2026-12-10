@@ -2,6 +2,7 @@ import { supabase } from '../core/supabase.js';
 import { requireSession, nombreUsuario } from '../core/auth.js';
 import { montarLayout } from '../core/layout.js';
 import { hoyUY, sumarDias, diasEntre, esc } from '../core/util.js';
+import { urlsFotos, avatar } from '../core/fotos.js';
 
 const wa = (t) => { const d = t.replace(/\D/g, ''); return d.startsWith('598') ? d : '598' + d.replace(/^0/, ''); };
 const fmt = (f) => f.split('-').reverse().join('/');
@@ -33,16 +34,17 @@ async function cargarCarnets(el) {
     if (e1) throw e1;
     const dias = cfg.dias_alerta_carnet;
     const { data, error } = await supabase.from('alumno')
-      .select('id,nombre,tel_tutor,f_venc_carnet,categoria(descripcion)')
+      .select('id,nombre,tel_tutor,f_venc_carnet,foto_perfil,categoria(descripcion)')
       .eq('estado', true).lte('f_venc_carnet', sumarDias(hoy, dias)).order('f_venc_carnet');
     if (error) throw error;
+    const fotos = await urlsFotos(data.map((a) => a.foto_perfil));
 
     if (!data.length) { el.innerHTML = `<div class="ok">Todos los carnets están al día (alerta a ${dias} días).</div>`; return; }
     const dia = (n) => `${n} día${n === 1 ? '' : 's'}`;
     const filas = data.map((a) => {
       const d = diasEntre(hoy, a.f_venc_carnet);
       const txt = d < 0 ? `Vencido hace ${dia(-d)}` : d === 0 ? 'Vence hoy' : `Vence en ${dia(d)}`;
-      return `<div class="fila"><span>${esc(a.nombre)}<small>${esc(a.categoria?.descripcion)} - Tutor: ${esc(a.tel_tutor)} <a href="https://wa.me/${wa(a.tel_tutor)}" target="_blank" rel="noopener">WhatsApp</a></small></span>
+      return `<div class="fila"><span class="persona">${avatar(a.nombre, fotos.get(a.foto_perfil))}<span>${esc(a.nombre)}<small>${esc(a.categoria?.descripcion)} - Tutor: ${esc(a.tel_tutor)} <a href="https://wa.me/${wa(a.tel_tutor)}" target="_blank" rel="noopener">WhatsApp</a></small></span></span>
         <span class="estado${d >= 0 ? ' pronto' : ''}">${txt}</span></div>`;
     }).join('');
     el.innerHTML = `<div class="alerta"><h2>${data.length} carnet${data.length === 1 ? '' : 's'} de salud vencido${data.length === 1 ? '' : 's'} o por vencer</h2>
@@ -58,15 +60,16 @@ async function cargarEventos(el) {
   try {
     const hoy = hoyUY();
     const [cu, ca] = await Promise.all([
-      supabase.from('cumpleanos').select('id,fecha,hora_inicio,hora_fin,pagado,alumno(nombre)').gte('fecha', hoy).order('fecha').order('hora_inicio').limit(8),
+      supabase.from('cumpleanos').select('id,fecha,hora_inicio,hora_fin,pagado,alumno(nombre,foto_perfil)').gte('fecha', hoy).order('fecha').order('hora_inicio').limit(8),
       supabase.from('campamento').select('id,descripcion,fechainicio,fechafin,cupo,inscripcion_a_camp(id)').gte('fechafin', hoy).order('fechainicio').limit(8),
     ]);
     if (cu.error) throw cu.error;
     if (ca.error) throw ca.error;
+    const fotos = await urlsFotos(cu.data.map((c) => c.alumno?.foto_perfil));
 
     const items = [
       ...cu.data.map((c) => ({ clave: c.fecha, orden: 1, html: `<div class="ev">
-        <span><span class="ev-tipo">Cumpleaños</span>${esc(c.alumno?.nombre)}<small>${diaSemana(c.fecha)} - ${hora(c.hora_inicio)} a ${hora(c.hora_fin)}</small></span>
+        <span class="persona">${avatar(c.alumno?.nombre, fotos.get(c.alumno?.foto_perfil))}<span><span class="ev-tipo">Cumpleaños</span>${esc(c.alumno?.nombre)}<small>${diaSemana(c.fecha)} - ${hora(c.hora_inicio)} a ${hora(c.hora_fin)}</small></span></span>
         <span class="ev-der"><b class="ev-cuando${c.fecha === hoy ? ' hoy' : ''}">${cuando(hoy, c.fecha)}</b>
           <span class="ev-pill ${c.pagado ? 'ev-ok' : 'ev-pend'}">${c.pagado ? 'Pagado' : 'Sin cobrar'}</span></span></div>` })),
       ...ca.data.map((c) => {

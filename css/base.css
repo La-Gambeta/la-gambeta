@@ -29,6 +29,10 @@ a{color:inherit}.oculto{visibility:hidden}.sub{margin:.25rem 0 1.5rem;color:#5d5
 .accesos{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px}
 .acceso{display:block;padding:16px;border:1px solid var(--linea);border-radius:var(--r);background:#fff;text-decoration:none;font-weight:600}
 .acceso:hover{border-color:var(--naranja)}
+/* Fotos de alumnos (listados) */
+.persona{display:flex;align-items:center;gap:10px}.persona small{display:block}
+.avatar{width:40px;height:40px;border-radius:50%;object-fit:cover;object-position:center 20%;flex:none;background:#f1edf7}
+.avatar-ini{display:inline-grid;place-items:center;font:700 .85rem Inter,sans-serif;color:var(--violeta)}
 /* Login y 404 */
 .login{min-height:100vh;display:grid;place-items:center;padding:16px;background:var(--noche)}
 .login-caja{background:#fff;border-radius:16px;padding:32px 28px;width:min(400px,100%);text-align:center}

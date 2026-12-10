@@ -2,6 +2,7 @@ import { supabase } from '../core/supabase.js';
 import { requireSession } from '../core/auth.js';
 import { montarLayout } from '../core/layout.js';
 import { hoyUY, esc } from '../core/util.js';
+import { urlsFotos, avatar } from '../core/fotos.js';
 
 const fmt = (f) => f.split('-').reverse().join('/');
 const pesos = (n) => '$ ' + Number(n).toLocaleString('es-UY');
@@ -21,18 +22,19 @@ async function iniciar(session) {
   const $ = (id) => main.querySelector('#' + id);
   const aviso = $('aviso'), vista = $('vista'), dlg = $('dlg'), form = $('form');
   const avisar = (t) => { aviso.textContent = t; aviso.hidden = !t; if (t) aviso.scrollIntoView({ block: 'nearest' }); };
-  let camps = [], alumnos = [], profes = [], detalleId = null, filtro = 'todos', editando = null;
+  let camps = [], alumnos = [], profes = [], detalleId = null, filtro = 'todos', editando = null, fotos = new Map();
 
   async function cargar() {
     const [cs, al, pr] = await Promise.all([
       supabase.from('campamento')
-        .select('id,descripcion,fechainicio,fechafin,precio,cupo,inscripcion_a_camp(id,pagado,alumno_id,alumno(nombre,tel_tutor,estado)),profesor_campamento(profesor_id,profesor(nombre))')
+        .select('id,descripcion,fechainicio,fechafin,precio,cupo,inscripcion_a_camp(id,pagado,alumno_id,alumno(nombre,tel_tutor,estado,foto_perfil)),profesor_campamento(profesor_id,profesor(nombre))')
         .order('fechainicio', { ascending: false }),
       supabase.from('alumno').select('id,nombre').eq('estado', true).order('nombre'),
       supabase.from('profesor').select('id,nombre').order('nombre'),
     ]);
     if (cs.error || al.error || pr.error) { console.error(cs.error || al.error || pr.error); return avisar('No se pudieron cargar los campamentos. Revisá la conexión e intentá de nuevo.'); }
     camps = cs.data; alumnos = al.data; profes = pr.data;
+    fotos = await urlsFotos(camps.flatMap((c) => c.inscripcion_a_camp.map((i) => i.alumno?.foto_perfil)));
     if (detalleId && !camps.some((c) => c.id === detalleId)) detalleId = null;
     render();
   }
@@ -77,7 +79,7 @@ async function iniciar(session) {
         ? `<button class="btn-sec" data-a="desmarcar" data-id="${i.id}">Desmarcar pago</button>`
         : `<button class="btn" data-a="pagar" data-id="${i.id}">Registrar pago</button>
            <button class="btn-peligro" data-a="desvincular" data-id="${i.id}">Desvincular</button>`;
-      return `<tr><td>${esc(i.alumno.nombre)}${i.alumno.estado ? '' : ' (baja)'}${contacto}</td>
+      return `<tr><td><div class="persona">${avatar(i.alumno.nombre, fotos.get(i.alumno.foto_perfil))}<span>${esc(i.alumno.nombre)}${i.alumno.estado ? '' : ' (baja)'}${contacto}</span></div></td>
         <td>${i.pagado ? '<span class="b-ok">Pagado</span>' : '<span class="b-pronto">Pendiente</span>'}</td><td class="acc">${acc}</td></tr>`;
     }).join('') : '<tr><td colspan="3" class="vacio">Todavía no hay alumnos inscriptos.</td></tr>';
     const filasPr = c.profesor_campamento.length

@@ -3,14 +3,20 @@ import { requireSession } from '../core/auth.js';
 import { montarLayout } from '../core/layout.js';
 import { comprimir, extension } from '../core/imagen.js';
 import { hoyUY, diasEntre, esc } from '../core/util.js';
+import { subirFoto, borrarFoto, urlsFotos, avatar } from '../core/fotos.js';
 
 const BUCKET = 'fichas-medicas';
-const COLS = 'id,nombre,ci,f_nacimiento,tel_tutor,nombre_tutor,ci_tutor,f_venc_carnet,estado,rec_medica,asistencia_med,permite_imagenes,descuento,foto_ficha_med,categoria_id,fecha_inscripcion,categoria(descripcion)';
+const COLS = 'id,nombre,ci,f_nacimiento,tel_tutor,nombre_tutor,ci_tutor,f_venc_carnet,estado,rec_medica,asistencia_med,permite_imagenes,descuento,foto_ficha_med,foto_perfil,categoria_id,fecha_inscripcion,categoria(descripcion,cantidad_dias,dias,hora_inicio,hora_fin)';
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const fmt = (f) => f.split('-').reverse().join('/');
 const mesAnio = (f) => new Date(f + 'T12:00:00').toLocaleDateString('es-UY', { month: 'short', year: 'numeric' });
 const wa = (t) => { const d = t.replace(/\D/g, ''); return d.startsWith('598') ? d : '598' + d.replace(/^0/, ''); };
 const plural = (n, p) => `${n} ${p}${n === 1 ? '' : 's'}`;
+// Categorías con el mismo nombre se distinguen por cantidad de días, días y horario
+const hh = (h) => h.slice(0, 5);
+const infoCat = (c) => `${c.cantidad_dias} días - ${c.dias} - ${hh(c.hora_inicio)} a ${hh(c.hora_fin)}`;
+const catLarga = (c) => `${c.descripcion} - ${infoCat(c)}`;
+const catCorta = (c) => `${c.descripcion} (${c.cantidad_dias} días, ${hh(c.hora_inicio)})`;
 
 // Estado del carnet: ok (vigente), pronto (dentro del umbral) o venc (vencido)
 function carnet(f, hoy, dias) {
@@ -40,11 +46,11 @@ async function iniciar(session) {
   const aviso = $('aviso'), tbody = $('filas'), dlg = $('dlg-alumno'), form = $('form');
   const avisar = (t) => { aviso.textContent = t; aviso.hidden = !t; };
 
-  let alumnos = [], cats = [], dias = 15, catSel = 0, editando = null;
+  let alumnos = [], cats = [], dias = 15, catSel = 0, editando = null, fotos = new Map();
 
   const [cfg, c] = await Promise.all([
     supabase.from('configuracion').select('dias_alerta_carnet').single(),
-    supabase.from('categoria').select('id,descripcion,cupo').order('descripcion'),
+    supabase.from('categoria').select('id,descripcion,cupo,cantidad_dias,dias,hora_inicio,hora_fin').order('descripcion').order('cantidad_dias').order('hora_inicio'),
   ]);
   if (!cfg.error) dias = cfg.data.dias_alerta_carnet;
   cats = c.data || [];
@@ -52,7 +58,9 @@ async function iniciar(session) {
   async function cargar() {
     const { data, error } = await supabase.from('alumno').select(COLS).order('nombre');
     if (error) { console.error(error); return avisar('No se pudieron cargar los alumnos. Revisá la conexión e intentá de nuevo.'); }
-    avisar(''); alumnos = data; render();
+    avisar(''); alumnos = data;
+    fotos = await urlsFotos(data.map((a) => a.foto_perfil));   // una sola firma para todas las fotos
+    render();
   }
 
   function render() {
@@ -62,7 +70,7 @@ async function iniciar(session) {
       <div class="kpi">Carnets al día<b>${estados.filter((e) => e === 'ok').length}</b></div>
       <div class="kpi rojo">Vencidos o por vencer<b>${estados.filter((e) => e !== 'ok').length}</b></div>`;
     $('chips').innerHTML = [{ id: 0, descripcion: 'Todas' }, ...cats].map((k) =>
-      `<button class="chip" data-cat="${k.id}" aria-pressed="${k.id === catSel}">${esc(k.descripcion)}</button>`).join('');
+      `<button class="chip" data-cat="${k.id}" aria-pressed="${k.id === catSel}">${esc(k.id ? catCorta(k) : k.descripcion)}</button>`).join('');
 
     const lista = alumnos.filter((a) => (est === 'todos' || a.estado === (est === 'activos'))
       && (!catSel || a.categoria_id === catSel)
@@ -72,8 +80,8 @@ async function iniciar(session) {
     tbody.innerHTML = lista.length ? lista.map((a) => {
       const [tipo, txt] = carnet(a.f_venc_carnet, hoy, dias);
       return `<tr class="${a.estado ? '' : 'baja'}">
-        <td>${esc(a.nombre)}${a.estado ? '' : ' (baja)'}<small>${plural(Math.floor(diasEntre(a.f_nacimiento, hoy) / 365.25), 'año')} - Nac. ${fmt(a.f_nacimiento)} - CI ${esc(a.ci)}</small></td>
-        <td>${esc(a.categoria?.descripcion)}</td>
+        <td><div class="persona">${avatar(a.nombre, fotos.get(a.foto_perfil))}<span>${esc(a.nombre)}${a.estado ? '' : ' (baja)'}<small>${plural(Math.floor(diasEntre(a.f_nacimiento, hoy) / 365.25), 'año')} - Nac. ${fmt(a.f_nacimiento)} - CI ${esc(a.ci)}</small></span></div></td>
+        <td>${esc(a.categoria?.descripcion)}${a.categoria ? `<small>${esc(infoCat(a.categoria))}</small>` : ''}</td>
         <td>${esc(a.nombre_tutor)}<small>${esc(a.tel_tutor)} - <a href="https://wa.me/${wa(a.tel_tutor)}" target="_blank" rel="noopener">WhatsApp</a></small></td>
         <td><span class="b-${tipo}">${txt}</span></td>
         <td class="acc"><button class="btn-sec" data-a="editar" data-id="${a.id}">Editar</button>
@@ -89,7 +97,7 @@ async function iniciar(session) {
       ${campo('nombre', 'Nombre completo', a.nombre, 'required maxlength="100"', 'ancho')}
       ${campo('ci', 'Cédula', a.ci, 'type="number" min="1" required')}
       ${campo('f_nacimiento', 'Fecha de nacimiento', a.f_nacimiento, 'type="date" required')}
-      <label>Categoría<select name="categoria_id" required><option value="">Elegí una categoría</option>${cats.map((k) => `<option value="${k.id}"${k.id === a.categoria_id ? ' selected' : ''}>${esc(k.descripcion)}</option>`).join('')}</select></label>
+      <label>Categoría<select name="categoria_id" required><option value="">Elegí una categoría</option>${cats.map((k) => `<option value="${k.id}"${k.id === a.categoria_id ? ' selected' : ''}>${esc(catLarga(k))}</option>`).join('')}</select></label>
       ${campo('f_venc_carnet', 'Vencimiento del carnet de salud', a.f_venc_carnet, 'type="date" required')}
       ${campo('fecha_inscripcion', 'Fecha de inscripción', a.fecha_inscripcion ?? hoyUY(), 'type="date" required')}
       ${campo('nombre_tutor', 'Nombre del tutor', a.nombre_tutor, 'maxlength="100"')}
@@ -99,6 +107,9 @@ async function iniciar(session) {
       ${campo('asistencia_med', 'Asistencia médica', a.asistencia_med, 'maxlength="20"')}
       ${campo('descuento', 'Descuento en cuotas (%)', a.descuento ?? 0, 'type="number" min="0" max="100" required')}
       <label class="check ancho"><input type="checkbox" name="permite_imagenes"${a.permite_imagenes ? ' checked' : ''}> Autoriza el uso de imágenes</label>
+      <label class="ancho">Foto del alumno (opcional)<input type="file" name="foto_perfil" accept="image/*"></label>
+      <p class="ayuda ancho">${a.foto_perfil ? 'Ya hay una foto cargada; elegir otra la reemplaza. ' : ''}Alcanza con una foto tipo carnet: se comprime sola a unos 50 KB.</p>
+      ${a.foto_perfil ? '<label class="check ancho"><input type="checkbox" name="quitar_foto"> Quitar la foto actual</label>' : ''}
       <label class="ancho">Foto de la ficha médica<input type="file" name="foto" accept="image/*"></label>
       <p class="ayuda ancho">${a.foto_ficha_med ? 'Ya hay una ficha cargada; elegir otra la reemplaza. ' : ''}Si pesa más de 100 KB se comprime automáticamente.</p></div>
       <p id="dlg-error" class="error" role="alert" hidden></p>
@@ -120,7 +131,7 @@ async function iniciar(session) {
     const cat = cats.find((k) => k.id === datos.categoria_id);
     const ocupados = alumnos.filter((x) => x.estado && x.categoria_id === datos.categoria_id && x.id !== editando?.id).length;
     if ((!editando || editando.categoria_id !== datos.categoria_id) && cat && ocupados >= cat.cupo
-        && !confirm(`La categoría ${cat.descripcion} está completa (${ocupados} de ${cat.cupo}). ¿Cargarlo igual?`)) {
+        && !confirm(`La categoría ${catLarga(cat)} está completa (${ocupados} de ${cat.cupo}). ¿Cargarlo igual?`)) {
       btn.disabled = false; return;
     }
     let nueva = null;
@@ -134,6 +145,17 @@ async function iniciar(session) {
         datos.foto_ficha_med = nueva;
       } catch (x) { console.error(x); return falla('No se pudo procesar o subir la foto. Probá con otra imagen.'); }
     }
+    // Foto de perfil (opcional): subir una nueva, o quitar la actual
+    let nuevaPerfil = null;
+    const fp = fd.get('foto_perfil');
+    if (fp && fp.size) {
+      try { nuevaPerfil = await subirFoto(fp); datos.foto_perfil = nuevaPerfil; }
+      catch (x) {
+        console.error(x);
+        if (nueva) supabase.storage.from(BUCKET).remove([nueva]);
+        return falla('No se pudo procesar o subir la foto del alumno. Probá con otra imagen.');
+      }
+    } else if (editando && fd.get('quitar_foto') !== null) datos.foto_perfil = null;
     const { error } = editando
       ? await supabase.from('alumno').update(datos).eq('id', editando.id)
       : promoviendo
@@ -142,9 +164,11 @@ async function iniciar(session) {
     if (error) {
       console.error(error);
       if (nueva) supabase.storage.from(BUCKET).remove([nueva]);   // no dejar archivos huérfanos
+      if (nuevaPerfil) borrarFoto(nuevaPerfil);
       return falla(error.code === '23505' ? 'Ya existe un alumno con esa cédula.' : 'No se pudo guardar. Revisá los datos e intentá de nuevo.');
     }
     if (nueva && editando?.foto_ficha_med) supabase.storage.from(BUCKET).remove([editando.foto_ficha_med]);
+    if (editando?.foto_perfil && (nuevaPerfil || datos.foto_perfil === null)) borrarFoto(editando.foto_perfil);
     dlg.close(); cargar();
   });
 

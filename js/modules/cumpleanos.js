@@ -2,6 +2,7 @@ import { supabase } from '../core/supabase.js';
 import { requireSession } from '../core/auth.js';
 import { montarLayout } from '../core/layout.js';
 import { hoyUY, esc } from '../core/util.js';
+import { urlsFotos, avatar } from '../core/fotos.js';
 
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const fmt = (f) => f.split('-').reverse().join('/');
@@ -28,17 +29,18 @@ async function iniciar(session) {
   const $ = (id) => main.querySelector('#' + id);
   const aviso = $('aviso'), tbody = $('filas'), dlg = $('dlg'), form = $('form');
   const avisar = (t) => { aviso.textContent = t; aviso.hidden = !t; };
-  let cumples = [], alumnos = [], montoDef = null, filtro = 'proximos', editando = null;
+  let cumples = [], alumnos = [], montoDef = null, filtro = 'proximos', editando = null, fotos = new Map(), opcionesAl = [];
 
   async function cargar() {
     const [cs, al, cf] = await Promise.all([
-      supabase.from('cumpleanos').select('id,fecha,monto,pagado,hora_inicio,hora_fin,alumno_id,alumno(nombre,tel_tutor,estado)').order('fecha').order('hora_inicio'),
+      supabase.from('cumpleanos').select('id,fecha,monto,pagado,hora_inicio,hora_fin,alumno_id,alumno(nombre,tel_tutor,estado,foto_perfil)').order('fecha').order('hora_inicio'),
       supabase.from('alumno').select('id,nombre').eq('estado', true).order('nombre'),
       supabase.from('configuracion').select('monto_cumple_defecto').eq('id', 1).single(),
     ]);
     if (cs.error || al.error) { console.error(cs.error || al.error); return avisar('No se pudieron cargar los cumpleaños. Revisá la conexión e intentá de nuevo.'); }
     if (cf.error) console.error(cf.error);   // sin monto por defecto: el monto se pide siempre
     avisar(''); cumples = cs.data; alumnos = al.data; montoDef = cf.data?.monto_cumple_defecto ?? null;
+    fotos = await urlsFotos(cumples.map((c) => c.alumno?.foto_perfil));
     render();
   }
 
@@ -60,7 +62,7 @@ async function iniciar(session) {
         : `<button class="btn" data-a="pagar" data-id="${c.id}">Registrar pago</button>
            <button class="btn-sec" data-a="editar" data-id="${c.id}">Editar</button>
            <button class="btn-peligro" data-a="eliminar" data-id="${c.id}">Eliminar</button>`;
-      return `<tr><td>${fmt(c.fecha)}<small>${dia(c.fecha)}</small></td><td>${esc(c.alumno.nombre)}${c.alumno.estado ? '' : ' (baja)'}${contacto}</td>
+      return `<tr><td>${fmt(c.fecha)}<small>${dia(c.fecha)}</small></td><td><div class="persona">${avatar(c.alumno.nombre, fotos.get(c.alumno.foto_perfil))}<span>${esc(c.alumno.nombre)}${c.alumno.estado ? '' : ' (baja)'}${contacto}</span></div></td>
         <td>${hhmm(c.hora_inicio)} a ${hhmm(c.hora_fin)}</td><td>${pesos(c.monto)}</td>
         <td>${c.pagado ? '<span class="b-ok">Pagado</span>' : '<span class="b-pronto">Pendiente</span>'}</td><td class="acc">${acc}</td></tr>`;
     }).join('') : `<tr><td colspan="6" class="vacio">${cumples.length ? 'No hay cumpleaños en este filtro.' : 'Todavía no hay cumpleaños cargados.'}</td></tr>`;
@@ -70,8 +72,9 @@ async function iniciar(session) {
     editando = c?.id ?? null;
     // Al editar, el alumno actual aparece aunque esté dado de baja
     const lista = c && !alumnos.some((a) => a.id === c.alumno_id) ? [{ id: c.alumno_id, nombre: c.alumno.nombre + ' (baja)' }, ...alumnos] : alumnos;
+    opcionesAl = lista;
     form.innerHTML = `<h2>${editando ? 'Editar cumpleaños' : 'Nuevo cumpleaños'}</h2><div class="grid2">
-      <label class="ancho">Alumno<select name="alumno_id" required><option value="">Elegí un alumno</option>${lista.map((a) => `<option value="${a.id}"${a.id === c?.alumno_id ? ' selected' : ''}>${esc(a.nombre)}</option>`).join('')}</select></label>
+      <label class="ancho">Alumno<input type="search" name="buscar_alumno" placeholder="Buscar por nombre" aria-label="Buscar alumno por nombre" autocomplete="off"><select name="alumno_id" required><option value="">Elegí un alumno</option>${lista.map((a) => `<option value="${a.id}"${a.id === c?.alumno_id ? ' selected' : ''}>${esc(a.nombre)}</option>`).join('')}</select></label>
       <label class="ancho">Fecha<input name="fecha" type="date" value="${esc(c?.fecha)}" required></label>
       <label>Hora de inicio<input name="hora_inicio" type="time" value="${esc(c ? hhmm(c.hora_inicio) : '')}" required></label>
       <label>Hora de fin<input name="hora_fin" type="time" value="${esc(c ? hhmm(c.hora_fin) : '')}" required></label>
@@ -83,6 +86,15 @@ async function iniciar(session) {
   }
 
   form.addEventListener('click', (e) => { if (e.target.closest('[data-cerrar]')) dlg.close(); });
+  // Buscador de alumno: filtra las opciones; si queda una sola la elige. Enter no envía el formulario.
+  form.addEventListener('input', (e) => {
+    if (e.target.name !== 'buscar_alumno') return;
+    const q = norm(e.target.value), selAl = form.querySelector('[name=alumno_id]'), prev = selAl.value;
+    const l = opcionesAl.filter((a) => !q || norm(a.nombre).includes(q));
+    selAl.innerHTML = `<option value="">${l.length ? 'Elegí un alumno' : 'Sin coincidencias'}</option>` + l.map((a) => `<option value="${a.id}">${esc(a.nombre)}</option>`).join('');
+    if (l.some((a) => String(a.id) === prev)) selAl.value = prev; else if (l.length === 1) selAl.value = String(l[0].id);
+  });
+  form.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.name === 'buscar_alumno') e.preventDefault(); });
   form.addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const fd = new FormData(form), btn = form.querySelector('#guardar'), err = form.querySelector('#dlg-error');
